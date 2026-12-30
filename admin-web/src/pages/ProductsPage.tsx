@@ -29,6 +29,7 @@ import {
   useUpdateProduct,
 } from '../hooks/useProducts';
 import { downloadBlob, formatDateTime, printBlob } from '../lib/format';
+import { BatchHistoryDrawer } from './BatchHistoryDrawer';
 import { OrderDrawer } from './OrderDrawer';
 import { ProductDetailDrawer } from './ProductDetailDrawer';
 
@@ -66,6 +67,7 @@ export function ProductsPage() {
   const [batchForm] = Form.useForm<{ quantity: number; label?: string }>();
 
   const [orderOpen, setOrderOpen] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
 
   const [detailId, setDetailId] = useState<string | null>(null);
 
@@ -107,25 +109,35 @@ export function ProductsPage() {
 
   const submitBatch = async (mode: 'print' | 'download') => {
     if (!batchFor) return;
-    const values = await batchForm.validateFields();
+    const values = await batchForm.validateFields().catch(() => null);
+    if (!values) return;
+    let batchId: string;
     try {
       const batch = await createBatch.mutateAsync({
         productId: batchFor.id,
         quantity: values.quantity,
         label: values.label,
       });
-      const blob = await downloadBatchPdf(batch.id);
+      batchId = batch.id;
+    } catch (e) {
+      message.error(apiErrorMessage(e, 'Could not generate batch'));
+      return;
+    }
+
+    setBatchFor(null);
+    batchForm.resetFields();
+    try {
+      const blob = await downloadBatchPdf(batchId);
       if (mode === 'print') {
         message.success(`Generated ${values.quantity} codes — opening print dialog…`);
         printBlob(blob);
       } else {
         message.success(`Generated ${values.quantity} codes — downloading sheet…`);
-        downloadBlob(blob, `batch-${batch.id}.pdf`);
+        downloadBlob(blob, `batch-${batchId}.pdf`);
       }
-      setBatchFor(null);
-      batchForm.resetFields();
-    } catch (e) {
-      message.error(apiErrorMessage(e, 'Could not generate batch'));
+    } catch {
+      message.error('Batch saved. Retry the PDF from QR batch history.');
+      setHistoryOpen(true);
     }
   };
 
@@ -135,7 +147,8 @@ export function ProductsPage() {
         title="Products & QR"
         subtitle="Manage products and generate printable QR batches."
         extra={
-          <Space>
+          <Space wrap>
+            <Button onClick={() => setHistoryOpen(true)}>QR batch history</Button>
             <Button onClick={() => setOrderOpen(true)}>Generate QR order</Button>
             <Button type="primary" onClick={openCreate}>
               New product
@@ -287,6 +300,13 @@ export function ProductsPage() {
       <OrderDrawer
         open={orderOpen}
         onClose={() => setOrderOpen(false)}
+        onExportError={() => setHistoryOpen(true)}
+        products={products.data ?? []}
+      />
+
+      <BatchHistoryDrawer
+        open={historyOpen}
+        onClose={() => setHistoryOpen(false)}
         products={products.data ?? []}
       />
     </>

@@ -40,6 +40,16 @@ export interface Batch {
   created_at: string;
 }
 
+export interface BatchHistoryItem extends Batch {
+  product_name: string;
+  product_size: string | null;
+}
+
+export interface BatchHistoryPage {
+  items: BatchHistoryItem[];
+  total: number;
+}
+
 export interface OrderBatchLine {
   batch_id: string;
   product_id: string;

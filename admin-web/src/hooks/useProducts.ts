@@ -5,6 +5,7 @@ import {
   createProduct,
   deleteProduct,
   getProduct,
+  listBatches,
   listProducts,
   updateProduct,
   type ProductInput,
@@ -57,6 +58,15 @@ export function useCreateBatch() {
       createBatch(productId, quantity, label),
     onSuccess: (_d, { productId }) => {
       void qc.invalidateQueries({ queryKey: ['product', productId] });
+      void qc.invalidateQueries({ queryKey: ['qr-batches'] });
     },
+  });
+}
+
+export function useBatchHistory(params: Parameters<typeof listBatches>[0], open: boolean) {
+  return useQuery({
+    queryKey: ['qr-batches', params],
+    queryFn: () => listBatches(params),
+    enabled: open,
   });
 }
