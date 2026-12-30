@@ -13,6 +13,8 @@ from app.models.product_unit import ProductUnit
 from app.models.qr_batch import QrBatch
 from app.schemas.admin import (
     BatchCreateIn,
+    BatchHistoryItem,
+    BatchHistoryPage,
     BatchOut,
     OrderBatchLine,
     OrderCreateIn,
@@ -166,6 +168,38 @@ def create_batch(
     db.commit()
     db.refresh(batch)
     return batch
+
+
+@router.get("/batches", response_model=BatchHistoryPage)
+def list_batches(
+    admin: Admin = Depends(get_current_admin),
+    db: Session = Depends(get_db),
+    product_id: uuid.UUID | None = None,
+    limit: int = Query(default=20, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+) -> BatchHistoryPage:
+    batches = select(QrBatch, Product.name, Product.size).join(Product)
+    count = select(func.count()).select_from(QrBatch)
+    if product_id is not None:
+        batches = batches.where(QrBatch.product_id == product_id)
+        count = count.where(QrBatch.product_id == product_id)
+
+    rows = db.execute(
+        batches.order_by(QrBatch.created_at.desc(), QrBatch.id.desc()).limit(limit).offset(offset)
+    )
+    items = [
+        BatchHistoryItem(
+            id=batch.id,
+            product_id=batch.product_id,
+            quantity=batch.quantity,
+            label=batch.label,
+            created_at=batch.created_at,
+            product_name=name,
+            product_size=size,
+        )
+        for batch, name, size in rows
+    ]
+    return BatchHistoryPage(items=items, total=db.execute(count).scalar_one())
 
 
 @router.get("/batches/{batch_id}/export")

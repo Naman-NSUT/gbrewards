@@ -1,5 +1,5 @@
 import { api } from './client';
-import type { Batch, OrderResult, Product, ProductWithCounts } from './types';
+import type { Batch, BatchHistoryPage, OrderResult, Product, ProductWithCounts } from './types';
 
 export interface OrderItem {
   product_id: string;
@@ -44,6 +44,15 @@ export async function createBatch(
   label?: string,
 ): Promise<Batch> {
   const resp = await api.post<Batch>(`/admin/products/${productId}/batches`, { quantity, label });
+  return resp.data;
+}
+
+export async function listBatches(params: {
+  product_id?: string;
+  limit: number;
+  offset: number;
+}): Promise<BatchHistoryPage> {
+  const resp = await api.get<BatchHistoryPage>('/admin/batches', { params });
   return resp.data;
 }
 

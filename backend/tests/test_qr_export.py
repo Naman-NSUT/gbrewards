@@ -1,7 +1,16 @@
+import io
+import uuid
+from datetime import datetime, timedelta
+
+import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.models.product import Product
+from app.models.product_unit import ProductUnit
+from app.models.qr_batch import QrBatch
+from app.services import qr
 from app.services.qr import (
     DEFAULT_TERMS,
     _product_terms,
@@ -11,22 +20,82 @@ from app.services.qr import (
 from tests.factories import admin_headers, make_admin
 
 
-def test_export_returns_pdf(client: TestClient, db: Session) -> None:
+def test_reprint_saved_batch(
+    client: TestClient, db: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
     admin = make_admin(db)
     db.commit()
     h = admin_headers(admin)
 
     pid = client.post(
-        "/api/v1/admin/products", headers=h, json={"name": "Exportable", "points_value": 20}
+        "/api/v1/admin/products",
+        headers=h,
+        json={"name": "Exportable", "points_value": 20},
     ).json()["id"]
-    batch_id = client.post(
+    updated = client.patch(f"/api/v1/admin/products/{pid}", headers=h, json={"size": "72 x 36"})
+    assert updated.status_code == 200
+    original = client.post(
         f"/api/v1/admin/products/{pid}/batches", headers=h, json={"quantity": 7, "label": "B1"}
-    ).json()["id"]
+    ).json()
+    batch_id = original["id"]
 
-    r = client.get(f"/api/v1/admin/batches/{batch_id}/export?format=pdf", headers=h)
-    assert r.status_code == 200, r.text
-    assert r.headers["content-type"] == "application/pdf"
-    assert r.content[:4] == b"%PDF"
+    tokens_drawn: list[str] = []
+    qr_image = qr._qr_image
+
+    def record_token(token: str) -> io.BytesIO:
+        tokens_drawn.append(token)
+        return qr_image(token)
+
+    monkeypatch.setattr(qr, "_qr_image", record_token)
+    first_pdf = client.get(f"/api/v1/admin/batches/{batch_id}/export?format=pdf", headers=h)
+    assert first_pdf.status_code == 200, first_pdf.text
+    assert len(tokens_drawn) == len(set(tokens_drawn)) == 7
+    original_tokens = tokens_drawn.copy()
+    tokens_drawn.clear()
+
+    # A later run for the same product must not be confused with the original.
+    other = client.post(f"/api/v1/admin/products/{pid}/batches", headers=h, json={"quantity": 2})
+    assert other.status_code == 201
+    other_batch = db.get(QrBatch, uuid.UUID(other.json()["id"]))
+    assert other_batch is not None
+    # TestClient requests share one outer transaction and its database clock.
+    other_batch.created_at += timedelta(seconds=1)
+
+    # Reprinting must retain all the same codes even after a unit's status changes.
+    unit = db.execute(
+        select(ProductUnit).where(ProductUnit.token == original_tokens[0])
+    ).scalar_one()
+    unit.status = "void"
+    db.commit()
+
+    assert client.get("/api/v1/admin/batches").status_code == 401
+    history = client.get(
+        "/api/v1/admin/batches", headers=h, params={"product_id": pid, "limit": 1, "offset": 1}
+    )
+    assert history.status_code == 200, history.text
+    assert history.json()["total"] == 2
+    (item,) = history.json()["items"]
+    assert datetime.fromisoformat(item.pop("created_at")) == datetime.fromisoformat(
+        original.pop("created_at")
+    )
+    assert item == {**original, "product_name": "Exportable", "product_size": "72 x 36"}
+
+    reprint_id = item["id"]
+    reprint = client.get(f"/api/v1/admin/batches/{reprint_id}/export", headers=h)
+    assert reprint.status_code == 200, reprint.text
+    assert reprint.headers["content-type"] == "application/pdf"
+    assert reprint.content[:4] == b"%PDF"
+    assert tokens_drawn == original_tokens
+    assert (
+        db.scalar(
+            select(func.count())
+            .select_from(ProductUnit)
+            .where(ProductUnit.batch_id == uuid.UUID(batch_id))
+        )
+        == 7
+    )
+    db.refresh(unit)
+    assert unit.status == "void"
 
 
 def test_render_pdf_multipage(db: Session) -> None:
@@ -80,10 +149,6 @@ def test_one_label_page_per_unit(db: Session) -> None:
 
 
 def test_qr_order_multi_product(client: TestClient, db: Session) -> None:
-    from sqlalchemy import func, select
-
-    from app.models.product_unit import ProductUnit
-
     admin = make_admin(db)
     db.commit()
     h = admin_headers(admin)
@@ -121,6 +186,13 @@ def test_qr_order_multi_product(client: TestClient, db: Session) -> None:
 
     # combined PDF export across both batches
     ids = [b["batch_id"] for b in body["batches"]]
+    history = client.get("/api/v1/admin/batches", headers=h)
+    assert history.status_code == 200, history.text
+    assert {batch["id"] for batch in history.json()["items"]} == set(ids)
+    filtered = client.get("/api/v1/admin/batches", headers=h, params={"product_id": p1})
+    assert filtered.status_code == 200, filtered.text
+    assert filtered.json()["total"] == 1
+    assert [batch["id"] for batch in filtered.json()["items"]] == [ids[0]]
     qs = "&".join(f"ids={i}" for i in ids)
     r = client.get(f"/api/v1/admin/orders/export?{qs}&format=pdf", headers=h)
     assert r.status_code == 200, r.text

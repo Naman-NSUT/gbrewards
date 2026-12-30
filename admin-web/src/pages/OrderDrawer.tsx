@@ -5,7 +5,7 @@ import { useState } from 'react';
 
 import { apiErrorMessage } from '../api/client';
 import { createOrder, downloadOrderPdf } from '../api/products';
-import type { Product } from '../api/types';
+import type { OrderResult, Product } from '../api/types';
 import { EmptyState } from '../components/EmptyState';
 import { downloadBlob, printBlob, productOptionLabel } from '../lib/format';
 import { brand } from '../theme';
@@ -22,10 +22,12 @@ const newLine = (): Line => ({ key: counter++, quantity: 50 });
 export function OrderDrawer({
   open,
   onClose,
+  onExportError,
   products,
 }: {
   open: boolean;
   onClose: () => void;
+  onExportError: () => void;
   products: Product[];
 }) {
   const { message } = App.useApp();
@@ -44,11 +46,24 @@ export function OrderDrawer({
 
   const generate = async (mode: 'print' | 'download') => {
     setBusy(true);
+    let result: OrderResult;
     try {
-      const result = await createOrder(
+      result = await createOrder(
         valid.map((l) => ({ product_id: l.productId as string, quantity: l.quantity })),
         label || undefined,
       );
+    } catch (e) {
+      message.error(apiErrorMessage(e, 'Could not generate order'));
+      setBusy(false);
+      return;
+    }
+
+    void qc.invalidateQueries({ queryKey: ['products'] });
+    void qc.invalidateQueries({ queryKey: ['qr-batches'] });
+    setLines([newLine()]);
+    setLabel('');
+    onClose();
+    try {
       const blob = await downloadOrderPdf(result.batches.map((b) => b.batch_id));
       if (mode === 'print') {
         printBlob(blob);
@@ -56,12 +71,9 @@ export function OrderDrawer({
         downloadBlob(blob, `qr-order-${Date.now()}.pdf`);
       }
       message.success(`Generated ${result.total_units} QR codes`);
-      void qc.invalidateQueries({ queryKey: ['products'] });
-      setLines([newLine()]);
-      setLabel('');
-      onClose();
-    } catch (e) {
-      message.error(apiErrorMessage(e, 'Could not generate order'));
+    } catch {
+      message.error('Order saved. Retry the PDF from QR batch history.');
+      onExportError();
     } finally {
       setBusy(false);
     }

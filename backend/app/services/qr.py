@@ -304,7 +304,7 @@ def render_batch_pdf(session: Session, batch_id: uuid.UUID) -> bytes:
         session.execute(
             select(ProductUnit)
             .where(ProductUnit.batch_id == batch_id)
-            .order_by(ProductUnit.created_at)
+            .order_by(ProductUnit.created_at, ProductUnit.id)
         ).scalars()
     )
 
@@ -358,7 +358,7 @@ def render_order_pdf(session: Session, batch_ids: list[uuid.UUID]) -> bytes:
             session.execute(
                 select(ProductUnit)
                 .where(ProductUnit.batch_id == batch_id)
-                .order_by(ProductUnit.created_at)
+                .order_by(ProductUnit.created_at, ProductUnit.id)
             ).scalars()
         )
         for unit in units:

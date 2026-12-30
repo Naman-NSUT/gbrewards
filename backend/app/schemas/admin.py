@@ -96,6 +96,16 @@ class BatchOut(BaseModel):
     created_at: datetime
 
 
+class BatchHistoryItem(BatchOut):
+    product_name: str
+    product_size: str | None = None
+
+
+class BatchHistoryPage(BaseModel):
+    items: list[BatchHistoryItem]
+    total: int
+
+
 class OrderItemIn(BaseModel):
     product_id: uuid.UUID
     quantity: int = Field(gt=0, le=10000)
