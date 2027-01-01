@@ -307,7 +307,21 @@ def render_batch_pdf(session: Session, batch_id: uuid.UUID) -> bytes:
             .order_by(ProductUnit.created_at, ProductUnit.id)
         ).scalars()
     )
+    return _render_product_labels(product, units)
 
+
+def render_unit_pdf(session: Session, unit_id: uuid.UUID) -> bytes:
+    """One 75x125mm label for the stored unit."""
+    unit = session.get(ProductUnit, unit_id)
+    if unit is None:
+        raise AppError("invalid_code", 404, "Unknown unit")
+    product = session.get(Product, unit.product_id)
+    assert product is not None
+
+    return _render_product_labels(product, [unit])
+
+
+def _render_product_labels(product: Product, units: list[ProductUnit]) -> bytes:
     buf = io.BytesIO()
     pdf = _label_canvas(buf)
     for unit in units:

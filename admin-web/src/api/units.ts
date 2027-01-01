@@ -15,6 +15,11 @@ export async function getUnit(token: string): Promise<UnitDetail> {
   return resp.data;
 }
 
+export async function downloadUnitPdf(unitId: string): Promise<Blob> {
+  const resp = await api.get<Blob>(`/admin/units/${unitId}/export`, { responseType: 'blob' });
+  return resp.data;
+}
+
 export async function voidUnit(unitId: string): Promise<Unit> {
   const resp = await api.post<Unit>(`/admin/units/${unitId}/void`);
   return resp.data;

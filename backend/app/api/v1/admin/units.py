@@ -1,6 +1,7 @@
 import uuid
 
 from fastapi import APIRouter, Depends, Query
+from fastapi.responses import Response
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
@@ -14,6 +15,7 @@ from app.models.user import User
 from app.schemas.admin import ReactivateOut, UnitDetailOut, UnitOut
 from app.schemas.ledger import LedgerEntryOut
 from app.services.audit import record_audit
+from app.services.qr import render_unit_pdf
 from app.services.returns import reactivate_unit
 
 router = APIRouter(tags=["admin-units"])
@@ -78,6 +80,22 @@ def get_unit(
         claimed_by_name=claimer.name if claimer else None,
         claimed_by_phone=claimer.phone if claimer else None,
         history=[LedgerEntryOut.model_validate(h) for h in history],
+    )
+
+
+@router.get("/units/{unit_id}/export", response_class=Response)
+def export_unit(
+    unit_id: uuid.UUID,
+    admin: Admin = Depends(get_current_admin),
+    db: Session = Depends(get_db),
+) -> Response:
+    return Response(
+        content=render_unit_pdf(db, unit_id),
+        media_type="application/pdf",
+        headers={
+            "Content-Disposition": f'attachment; filename="qr-{unit_id}.pdf"',
+            "Cache-Control": "private, no-store",
+        },
     )
 
 
