@@ -2,13 +2,13 @@ import { App, Button, Card, Descriptions, Input, Modal, Popconfirm, Space, Typog
 import { useState } from 'react';
 
 import { apiErrorMessage } from '../api/client';
-import { getUnit, listUnits, reactivateUnit, voidUnit } from '../api/units';
+import { downloadUnitPdf, getUnit, listUnits, reactivateUnit, voidUnit } from '../api/units';
 import type { LedgerEntry, Unit, UnitDetail } from '../api/types';
 import { DataTable } from '../components/DataTable';
 import { Mono } from '../components/Mono';
 import { PageHeader } from '../components/PageHeader';
 import { StatusDot } from '../components/StatusDot';
-import { formatDateTime } from '../lib/format';
+import { downloadBlob, formatDateTime, printBlob } from '../lib/format';
 import { WebcamScanner } from './WebcamScanner';
 
 export function UnitLookupPage() {
@@ -19,6 +19,8 @@ export function UnitLookupPage() {
   const [looking, setLooking] = useState(false);
   const [acting, setActing] = useState(false);
   const [scanOpen, setScanOpen] = useState(false);
+  const [exporting, setExporting] = useState<'print' | 'download' | null>(null);
+  const busy = looking || acting || exporting !== null;
 
   const openUnit = async (fullToken: string) => {
     setLooking(true);
@@ -67,6 +69,22 @@ export function UnitLookupPage() {
     void openUnit(text.trim());
   };
 
+  const exportQr = async (unitId: string, mode: 'print' | 'download') => {
+    setExporting(mode);
+    try {
+      const pdf = await downloadUnitPdf(unitId);
+      if (mode === 'print') {
+        printBlob(pdf);
+      } else {
+        downloadBlob(pdf, `qr-${unitId}.pdf`);
+      }
+    } catch (e) {
+      message.error(apiErrorMessage(e, 'Could not open the QR PDF. Try again.'));
+    } finally {
+      setExporting(null);
+    }
+  };
+
   const doVoid = async () => {
     if (!unit) return;
     setActing(true);
@@ -110,11 +128,11 @@ export function UnitLookupPage() {
           onChange={(e) => setToken(e.target.value)}
           onSearch={(value) => void search(value)}
           loading={looking}
-          disabled={looking || acting}
+          disabled={busy}
           enterButton="Look up"
           allowClear
         />
-        <Button disabled={looking || acting} onClick={() => setScanOpen(true)}>
+        <Button disabled={busy} onClick={() => setScanOpen(true)}>
           Scan with webcam
         </Button>
       </Space>
@@ -143,7 +161,7 @@ export function UnitLookupPage() {
                   <Button
                     type="link"
                     className="mono"
-                    disabled={looking || acting}
+                    disabled={busy}
                     onClick={() => void openUnit(match.token)}
                   >
                     {match.token}
@@ -160,10 +178,27 @@ export function UnitLookupPage() {
       {unit && (
         <Card
           title="QR unit"
-          extra={matches && <Button onClick={() => setUnit(null)}>Back to results</Button>}
+          extra={matches && <Button disabled={busy} onClick={() => setUnit(null)}>Back to results</Button>}
           className="sr-card"
           style={{ marginBottom: 16 }}
         >
+          <Space style={{ marginBottom: 16 }} wrap>
+            <Button
+              type="primary"
+              disabled={busy}
+              loading={exporting === 'print'}
+              onClick={() => void exportQr(unit.id, 'print')}
+            >
+              Print
+            </Button>
+            <Button
+              disabled={busy}
+              loading={exporting === 'download'}
+              onClick={() => void exportQr(unit.id, 'download')}
+            >
+              Download PDF
+            </Button>
+          </Space>
           <Descriptions column={2} size="small" bordered>
             <Descriptions.Item label="Token" span={2}>
               <Mono value={unit.token} chars={40} />
@@ -197,7 +232,7 @@ export function UnitLookupPage() {
           <Space style={{ marginTop: 16 }} wrap>
             {unit.status === 'active' && (
               <Popconfirm title="Void this QR so it can never be scanned?" onConfirm={doVoid}>
-                <Button danger loading={acting}>
+                <Button danger disabled={busy} loading={acting}>
                   Void QR
                 </Button>
               </Popconfirm>
@@ -207,7 +242,7 @@ export function UnitLookupPage() {
                 title="Reactivate this QR and reverse its points?"
                 onConfirm={doReactivate}
               >
-                <Button type="primary" danger loading={acting}>
+                <Button type="primary" danger disabled={busy} loading={acting}>
                   Reactivate (reverse points)
                 </Button>
               </Popconfirm>

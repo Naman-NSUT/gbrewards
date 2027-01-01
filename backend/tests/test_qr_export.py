@@ -1,4 +1,5 @@
 import io
+import re
 import uuid
 from datetime import datetime, timedelta
 
@@ -17,7 +18,7 @@ from app.services.qr import (
     generate_batch,
     render_batch_pdf,
 )
-from tests.factories import admin_headers, make_admin
+from tests.factories import admin_headers, make_admin, make_product
 
 
 def test_reprint_saved_batch(
@@ -112,6 +113,46 @@ def test_render_pdf_multipage(db: Session) -> None:
     assert pdf[:4] == b"%PDF"
     # one 75x125mm label per unit → at least 2 page markers
     assert pdf.count(b"/Type /Page") >= 2 or pdf.count(b"/Page") >= 2
+
+
+def test_export_one_existing_qr_label(
+    client: TestClient, db: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    admin = make_admin(db)
+    product = make_product(db)
+    batch = generate_batch(db, product_id=product.id, quantity=2, label=None, admin_id=admin.id)
+    unit, _ = db.scalars(select(ProductUnit).where(ProductUnit.batch_id == batch.id)).all()
+    db.commit()
+    headers = admin_headers(admin)
+    url = f"/api/v1/admin/units/{unit.id}/export"
+
+    tokens_drawn: list[str] = []
+    qr_image = qr._qr_image
+
+    def record_token(token: str) -> io.BytesIO:
+        tokens_drawn.append(token)
+        return qr_image(token)
+
+    monkeypatch.setattr(qr, "_qr_image", record_token)
+    assert client.get(url).status_code == 401
+    assert (
+        client.get(f"/api/v1/admin/units/{uuid.uuid4()}/export", headers=headers).status_code == 404
+    )
+
+    response = client.get(url, headers=headers)
+    assert response.status_code == 200, response.text
+    assert response.headers["content-type"] == "application/pdf"
+    assert response.headers["content-disposition"] == f'attachment; filename="qr-{unit.id}.pdf"'
+    assert response.headers["cache-control"] == "private, no-store"
+    pdf = response.content
+    assert pdf.startswith(b"%PDF")
+    assert pdf.count(b"/Type /Page") - pdf.count(b"/Type /Pages") == 1
+    size = re.search(rb"/MediaBox\s*\[\s*0\s+0\s+([\d.]+)\s+([\d.]+)\s*\]", pdf)
+    assert size
+    assert tuple(float(points) / qr.mm for points in size.groups()) == pytest.approx((75, 125))
+    assert b"/PrintScaling /None" in pdf
+    assert tokens_drawn == [unit.token]
+    assert db.scalar(select(func.count()).select_from(ProductUnit)) == 2
 
 
 def test_product_terms_parsing() -> None:
