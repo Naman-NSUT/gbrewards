@@ -11,7 +11,7 @@ export async function listUnits(params: {
 }
 
 export async function getUnit(token: string): Promise<UnitDetail> {
-  const resp = await api.get<UnitDetail>(`/admin/units/${token}`);
+  const resp = await api.get<UnitDetail>(`/admin/units/${encodeURIComponent(token)}`);
   return resp.data;
 }
 

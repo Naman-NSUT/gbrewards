@@ -1,7 +1,7 @@
 import uuid
 
 from fastapi import APIRouter, Depends, Query
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.core.deps import get_current_admin, get_db
@@ -25,16 +25,21 @@ def list_units(
     db: Session = Depends(get_db),
     product_id: uuid.UUID | None = None,
     status: str | None = None,
-    q: str | None = Query(default=None, description="token substring / exact token"),
+    q: str | None = Query(default=None, description="Case-insensitive token substring"),
 ) -> list[ProductUnit]:
     stmt = select(ProductUnit)
     if product_id is not None:
         stmt = stmt.where(ProductUnit.product_id == product_id)
     if status is not None:
         stmt = stmt.where(ProductUnit.status == status)
-    if q:
-        stmt = stmt.where(ProductUnit.token.ilike(f"%{q}%"))
-    stmt = stmt.order_by(ProductUnit.created_at.desc()).limit(200)
+    fragment = "".join(q.split()) if q else ""
+    if fragment:
+        stmt = stmt.where(ProductUnit.token.icontains(fragment, autoescape=True)).order_by(
+            (ProductUnit.token == fragment).desc(),
+            (func.lower(ProductUnit.token) == fragment.lower()).desc(),
+            ProductUnit.token.iendswith(fragment, autoescape=True).desc(),
+        )
+    stmt = stmt.order_by(ProductUnit.created_at.desc(), ProductUnit.id.desc()).limit(200)
     return list(db.execute(stmt).scalars())
 
 
@@ -44,7 +49,16 @@ def get_unit(
     admin: Admin = Depends(get_current_admin),
     db: Session = Depends(get_db),
 ) -> UnitDetailOut:
-    unit = db.execute(select(ProductUnit).where(ProductUnit.token == token)).scalar_one_or_none()
+    unit = db.scalar(select(ProductUnit).where(ProductUnit.token == token))
+    if unit is None:
+        matches = db.scalars(
+            select(ProductUnit).where(func.lower(ProductUnit.token) == token.lower()).limit(2)
+        ).all()
+        if len(matches) > 1:
+            raise AppError(
+                "ambiguous_code", 409, "More than one QR matches. Select the exact code."
+            )
+        unit = matches[0] if matches else None
     if unit is None:
         raise AppError("invalid_code", 404, "Unknown unit")
 
