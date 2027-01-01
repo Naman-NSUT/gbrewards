@@ -1,3 +1,5 @@
+from datetime import timedelta
+
 from fastapi.testclient import TestClient
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -5,7 +7,7 @@ from sqlalchemy.orm import Session
 from app.models.audit_log import AuditLog
 from app.models.product_unit import ProductUnit
 from app.services.claim import claim
-from tests.factories import admin_headers, make_admin, make_user
+from tests.factories import admin_headers, make_admin, make_product, make_unit, make_user
 
 
 def _audit_count(db: Session, action: str) -> int:
@@ -133,3 +135,47 @@ def test_unit_lookup_with_history(client: TestClient, db: Session) -> None:
     assert body["status"] == "claimed"
     assert len(body["history"]) == 1
     assert body["history"][0]["type"] == "scan_credit"
+
+
+def test_unit_search_finds_an_older_code_by_literal_fragment(
+    client: TestClient, db: Session
+) -> None:
+    admin = make_admin(db)
+    product = make_product(db)
+    old = make_unit(db, product=product, token="ABCDEFGHB8T3P2XR", status="void")
+    old.created_at -= timedelta(days=30)
+    middle = make_unit(db, product=product, token="0000B8T3P2XR9999")
+    exact = make_unit(db, product=product, token="B8T3P2XR")
+    make_unit(db, product=product, token="XYZ23456")
+    db.commit()
+    headers = admin_headers(admin)
+
+    response = client.get("/api/v1/admin/units", headers=headers, params={"q": " b 8 t3 p2 xr "})
+    assert response.status_code == 200, response.text
+    assert [match["token"] for match in response.json()] == [exact.token, old.token, middle.token]
+
+    response = client.get("/api/v1/admin/units", headers=headers, params={"q": "%_"})
+    assert response.status_code == 200
+    assert response.json() == []
+
+    response = client.get(f"/api/v1/admin/units/{old.token.lower()}", headers=headers)
+    assert response.status_code == 200
+    assert response.json()["token"] == old.token
+    assert response.json()["status"] == "void"
+
+
+def test_unit_lookup_rejects_ambiguous_case_folding(client: TestClient, db: Session) -> None:
+    admin = make_admin(db)
+    product = make_product(db)
+    first = make_unit(db, product=product, token="AB17ZY")
+    make_unit(db, product=product, token="ab17zy")
+    db.commit()
+    headers = admin_headers(admin)
+
+    exact = client.get("/api/v1/admin/units/AB17ZY", headers=headers)
+    assert exact.status_code == 200
+    assert exact.json()["id"] == str(first.id)
+
+    ambiguous = client.get("/api/v1/admin/units/aB17Zy", headers=headers)
+    assert ambiguous.status_code == 409
+    assert ambiguous.json()["error"]["code"] == "ambiguous_code"

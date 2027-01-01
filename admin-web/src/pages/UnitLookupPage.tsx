@@ -2,8 +2,8 @@ import { App, Button, Card, Descriptions, Input, Modal, Popconfirm, Space, Typog
 import { useState } from 'react';
 
 import { apiErrorMessage } from '../api/client';
-import { getUnit, reactivateUnit, voidUnit } from '../api/units';
-import type { LedgerEntry, UnitDetail } from '../api/types';
+import { getUnit, listUnits, reactivateUnit, voidUnit } from '../api/units';
+import type { LedgerEntry, Unit, UnitDetail } from '../api/types';
 import { DataTable } from '../components/DataTable';
 import { Mono } from '../components/Mono';
 import { PageHeader } from '../components/PageHeader';
@@ -15,19 +15,46 @@ export function UnitLookupPage() {
   const { message } = App.useApp();
   const [token, setToken] = useState('');
   const [unit, setUnit] = useState<UnitDetail | null>(null);
+  const [matches, setMatches] = useState<Unit[] | null>(null);
   const [looking, setLooking] = useState(false);
   const [acting, setActing] = useState(false);
   const [scanOpen, setScanOpen] = useState(false);
 
-  const lookup = async (value: string) => {
-    const t = value.trim();
-    if (!t) return;
+  const openUnit = async (fullToken: string) => {
     setLooking(true);
     setUnit(null);
     try {
-      setUnit(await getUnit(t));
+      const detail = await getUnit(fullToken);
+      setUnit(detail);
+      setMatches((current) => current?.map((match) => (match.id === detail.id ? detail : match)) ?? null);
     } catch (e) {
-      message.error(apiErrorMessage(e, 'QR not found'));
+      message.error(apiErrorMessage(e, 'Could not open QR details'));
+    } finally {
+      setLooking(false);
+    }
+  };
+
+  const search = async (value: string) => {
+    const fragment = value.replace(/\s+/g, '');
+    setMatches(null);
+    setUnit(null);
+    if (!fragment) return;
+
+    setLooking(true);
+    try {
+      const results = await listUnits({ q: fragment });
+      const folded = fragment.toLowerCase();
+      const sameCode = results.filter((result) => result.token.toLowerCase() === folded);
+      const exact = sameCode.find((result) => result.token === fragment)
+        ?? (sameCode.length === 1 ? sameCode[0] : undefined);
+      const match = exact ?? (results.length === 1 ? results[0] : undefined);
+      if (match) {
+        await openUnit(match.token);
+      } else {
+        setMatches(results);
+      }
+    } catch (e) {
+      message.error(apiErrorMessage(e, 'Could not search QR codes'));
     } finally {
       setLooking(false);
     }
@@ -36,7 +63,8 @@ export function UnitLookupPage() {
   const onScan = (text: string) => {
     setScanOpen(false);
     setToken(text);
-    void lookup(text);
+    setMatches(null);
+    void openUnit(text.trim());
   };
 
   const doVoid = async () => {
@@ -45,7 +73,7 @@ export function UnitLookupPage() {
     try {
       await voidUnit(unit.id);
       message.success('QR voided — it can no longer be scanned');
-      await lookup(unit.token);
+      await openUnit(unit.token);
     } catch (e) {
       message.error(apiErrorMessage(e, 'Could not void'));
     } finally {
@@ -59,7 +87,7 @@ export function UnitLookupPage() {
     try {
       const res = await reactivateUnit(unit.id);
       message.success(`Reactivated — reversed ${res.reversed_points} points`);
-      await lookup(unit.token);
+      await openUnit(unit.token);
     } catch (e) {
       message.error(apiErrorMessage(e, 'Could not reactivate'));
     } finally {
@@ -71,24 +99,71 @@ export function UnitLookupPage() {
     <>
       <PageHeader
         title="QR Lookup"
-        subtitle="Look up any QR by its token — see its status, who scanned it, and void or reactivate it."
+        subtitle="Search by the full QR code or any part of it."
       />
       <Space style={{ marginBottom: 16 }} wrap>
         <Input.Search
-          style={{ width: 460 }}
-          placeholder="Enter / paste a QR token"
+          style={{ width: 'min(460px, 80vw)' }}
+          aria-label="QR code or fragment"
+          placeholder="Enter a QR code or its last characters"
           value={token}
           onChange={(e) => setToken(e.target.value)}
-          onSearch={lookup}
+          onSearch={(value) => void search(value)}
           loading={looking}
+          disabled={looking || acting}
           enterButton="Look up"
           allowClear
         />
-        <Button onClick={() => setScanOpen(true)}>Scan with webcam</Button>
+        <Button disabled={looking || acting} onClick={() => setScanOpen(true)}>
+          Scan with webcam
+        </Button>
       </Space>
 
+      {matches && !unit && (
+        <Card
+          title="Matching QR codes"
+          size="small"
+          className="sr-card"
+          style={{ marginBottom: 16 }}
+        >
+          {matches.length === 200 && (
+            <Typography.Paragraph type="secondary">
+              Showing up to 200 matches. Enter more characters to narrow the search.
+            </Typography.Paragraph>
+          )}
+          <DataTable<Unit>
+            rowKey="id"
+            dataSource={matches}
+            emptyText="No QR codes match your search"
+            pagination={{ pageSize: 10, hideOnSinglePage: true }}
+            columns={[
+              {
+                title: 'QR code',
+                render: (_, match) => (
+                  <Button
+                    type="link"
+                    className="mono"
+                    disabled={looking || acting}
+                    onClick={() => void openUnit(match.token)}
+                  >
+                    {match.token}
+                  </Button>
+                ),
+              },
+              { title: 'Status', render: (_, match) => <StatusDot status={match.status} /> },
+              { title: 'Created', dataIndex: 'created_at', render: formatDateTime },
+            ]}
+          />
+        </Card>
+      )}
+
       {unit && (
-        <Card title="QR unit" className="sr-card" style={{ marginBottom: 16 }}>
+        <Card
+          title="QR unit"
+          extra={matches && <Button onClick={() => setUnit(null)}>Back to results</Button>}
+          className="sr-card"
+          style={{ marginBottom: 16 }}
+        >
           <Descriptions column={2} size="small" bordered>
             <Descriptions.Item label="Token" span={2}>
               <Mono value={unit.token} chars={40} />
@@ -169,7 +244,7 @@ export function UnitLookupPage() {
         open={scanOpen}
         onCancel={() => setScanOpen(false)}
         footer={null}
-        destroyOnClose
+        destroyOnHidden
       >
         {scanOpen && <WebcamScanner onDecode={onScan} />}
       </Modal>
